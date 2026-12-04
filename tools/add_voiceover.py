@@ -9,9 +9,13 @@ Usage:
 
 The output pptx may be the same path as the input (it is rewritten in place).
 Needs: soffice, pdftoppm, ffmpeg, ffprobe, python-pptx, Pillow.
-Keeps the MP4 small (about 0.5 to 1 MB for 2 minutes) so it fits the
-OneDrive upload limit of the Microsoft 365 connector.
-Added 4 December 2026 at Ton's request.
+The voice-over is sped up 1.2x (SPEED) and must end up at 60 seconds or less
+(MAX_SECONDS): it plays at the very end of "The Best AI is Yet to Come!".
+If it is longer, nothing is written and the script exits with an error, so
+shorten the voice-over script and generate it again.
+Keeps the MP4 small (well under 1 MB) so it fits the OneDrive upload limit of
+the Microsoft 365 connector.
+Added 4 December 2026 at Ton's request; 1.2x speed and 60 s cap the same day.
 """
 import os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
@@ -20,6 +24,8 @@ from pptx import Presentation
 EMOJI_FONT = "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf"
 BOLD_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 BLUE = (43, 80, 224)
+SPEED = 1.2
+MAX_SECONDS = 60.0
 
 
 def run(cmd):
@@ -60,7 +66,7 @@ def make_poster(tmp, seconds):
     d.ellipse([500, 120, 780, 400], fill="white")
     d.polygon([(600, 185), (600, 335), (720, 260)], fill=BLUE)
     f = ImageFont.truetype(BOLD_FONT, 92)
-    t = f"Voice-over  {round(seconds / 60)} min" if seconds >= 90 else "Voice-over"
+    t = "Voice-over"
     w = d.textlength(t, font=f)
     d.text(((1280 - w) / 2, 470), t, font=f, fill="white")
     p = os.path.join(tmp, "poster.png")
@@ -71,8 +77,14 @@ def make_poster(tmp, seconds):
 def main(pptx, mp3, out_mp4, out_pptx):
     tmp = tempfile.mkdtemp()
     try:
+        src = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                    "-of", "csv=p=0", mp3], capture_output=True, text=True).stdout)
+        if src / SPEED > MAX_SECONDS:
+            sys.exit(f"voice-over is {src:.1f} s, {src / SPEED:.1f} s at {SPEED}x: over {MAX_SECONDS:.0f} s. "
+                     "Shorten the script and generate it again.")
         png = render_slide(pptx, tmp)
         run(["ffmpeg", "-y", "-loop", "1", "-framerate", "2", "-i", png, "-i", mp3,
+             "-af", f"atempo={SPEED}",
              "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "28",
              "-pix_fmt", "yuv420p", "-r", "2", "-c:a", "aac", "-b:a", "48k", "-ac", "1",
              "-shortest", "-movflags", "+faststart", out_mp4])
