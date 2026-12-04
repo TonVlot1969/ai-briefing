@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Turn the weekly AI Briefing slide plus an English voice-over MP3 into
 (1) an MP4 (the slide as the picture, the voice-over as the sound) and
-(2) a copy of the slide with that MP4 embedded as a small "Voice-over" player.
+(2) a copy of the slide with that MP4 embedded as a hidden player: it starts by
+    itself when the slide opens, and clicking the QR code plays it again from
+    the start. Nothing of the player is visible on the slide.
 
 Usage:
   python3 tools/add_voiceover.py "AI Briefing slide DATE.pptx" voiceover.mp3 \
@@ -15,7 +17,8 @@ If it is longer, nothing is written and the script exits with an error, so
 shorten the voice-over script and generate it again.
 Keeps the MP4 small (well under 1 MB) so it fits the OneDrive upload limit of
 the Microsoft 365 connector.
-Added 4 December 2026 at Ton's request; 1.2x speed and 60 s cap the same day.
+Added 4 December 2026 at Ton's request; 1.2x speed, 60 s cap, autoplay and the
+QR-code trigger (instead of a visible blue button) the same day.
 """
 import os, shutil, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageFont
@@ -74,6 +77,54 @@ def make_poster(tmp, seconds):
     return p
 
 
+def set_timing(slide, mv_id, qr_id, dur_ms):
+    """Voice-over starts by itself when the slide opens, and a click on the QR code
+    plays it again from the start. Replaces the slide's whole animation timing
+    (the template slide has no animations of its own)."""
+    from lxml import etree
+    P = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    play = lambda i, preset, node: (
+        f'<p:par><p:cTn id="{i}" presetID="{preset}" presetClass="mediacall" presetSubtype="0" '
+        f'fill="hold" nodeType="{node}"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>'
+        f'<p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="{i + 1}" dur="{dur_ms}" fill="hold"/>'
+        f'<p:tgtEl><p:spTgt spid="{mv_id}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par>')
+    xml = (
+        f'<p:timing xmlns:p="{P}"><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>'
+        # main sequence: start automatically when the slide opens
+        '<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>'
+        '<p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/>'
+        '<p:cond evt="onBegin" delay="0"><p:tn val="2"/></p:cond></p:stCondLst><p:childTnLst>'
+        '<p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>'
+        + play(5, 1, "afterEffect") +
+        '</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>'
+        '</p:childTnLst></p:cTn><p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>'
+        '<p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>'
+        # trigger: click the QR code to play from the start
+        '<p:seq concurrent="1" nextAc="seek"><p:cTn id="7" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq">'
+        f'<p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="{qr_id}"/></p:tgtEl></p:cond></p:stCondLst>'
+        '<p:endSync evt="end" delay="0"><p:rtn val="all"/></p:endSync><p:childTnLst>'
+        '<p:par><p:cTn id="8" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>'
+        '<p:par><p:cTn id="9" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>'
+        + play(10, 1, "clickEffect") +
+        '</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn>'
+        f'<p:nextCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="{qr_id}"/></p:tgtEl></p:cond></p:nextCondLst></p:seq>'
+        # the media node itself, hidden while not playing
+        '<p:video><p:cMediaNode vol="80000" showWhenStopped="0"><p:cTn id="12" fill="hold" display="0">'
+        '<p:stCondLst><p:cond delay="indefinite"/></p:stCondLst>'
+        '<p:endCondLst><p:cond evt="onStopAudio" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:endCondLst></p:cTn>'
+        f'<p:tgtEl><p:spTgt spid="{mv_id}"/></p:tgtEl></p:cMediaNode></p:video>'
+        '</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>')
+    sld = slide._element
+    for t in sld.findall(f"{{{P}}}timing"):
+        sld.remove(t)
+    new = etree.fromstring(xml)
+    ext = sld.find(f"{{{P}}}extLst")  # timing must come before extLst
+    if ext is not None:
+        ext.addprevious(new)
+    else:
+        sld.append(new)
+
+
 def main(pptx, mp3, out_mp4, out_pptx):
     tmp = tempfile.mkdtemp()
     try:
@@ -96,11 +147,23 @@ def main(pptx, mp3, out_mp4, out_pptx):
         for sh in list(slide.shapes):  # replace an earlier voice-over, never stack two
             if sh.name == "Voice-over":
                 sh._element.getparent().remove(sh._element)
-        w = 1600200
+        # The QR code is the square picture on the slide.
+        qr = [sh for sh in slide.shapes if sh.shape_type == 13 and sh.width > 0
+              and abs(sh.width - sh.height) < sh.width * 0.05]
+        if len(qr) != 1:
+            sys.exit(f"expected exactly one square QR picture on the slide, found {len(qr)}")
+        qr = qr[0]
+        # Hidden player: tucked behind the QR card (bottom of the z-order) and hidden
+        # when not playing, so nothing of it is visible on the slide.
+        w = qr.width
         h = w * 9 // 16
-        mv = slide.shapes.add_movie(out_mp4, 5600700, 5257800, w, h,
+        mv = slide.shapes.add_movie(out_mp4, qr.left, qr.top, w, h,
                                     poster_frame_image=poster, mime_type="video/mp4")
         mv.name = "Voice-over"
+        tree = slide.shapes._spTree
+        tree.remove(mv._element)
+        tree.insert(2, mv._element)  # right after nvGrpSpPr and grpSpPr: behind everything
+        set_timing(slide, mv.shape_id, qr.shape_id, int(dur * 1000))
         prs.save(out_pptx + ".tmp.pptx")
         shutil.move(out_pptx + ".tmp.pptx", out_pptx)
         print(f"saved {out_mp4} ({os.path.getsize(out_mp4)} bytes, {dur:.1f} s) and {out_pptx} "
